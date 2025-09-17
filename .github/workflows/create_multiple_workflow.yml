@@ -1,0 +1,59 @@
+name: Create Multiple Repositories from Template on settings.json Change (Windows, curl)
+
+on:
+  push:
+    paths:
+      - '**/settings.json'
+
+jobs:
+  create_repos:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Find settings.json
+        id: find_settings
+        shell: pwsh
+        run: |
+          $file = Get-ChildItem -Path . -Filter settings.json -Recurse | Select-Object -First 1
+          if ($null -eq $file) {
+            echo "found=false" >> $env:GITHUB_OUTPUT
+          } else {
+            echo "found=true" >> $env:GITHUB_OUTPUT
+            echo "file_path=$($file.FullName)" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Read repo names from settings.json
+        id: read_repo_names
+        if: steps.find_settings.outputs.found == 'true'
+        shell: pwsh
+        run: |
+          $json = Get-Content "${{ steps.find_settings.outputs.file_path }}" | ConvertFrom-Json
+          $repoNames = $json.repo_names
+          if ([string]::IsNullOrEmpty($repoNames)) {
+            Write-Host "No repo_names found in settings.json"
+            exit 1
+          }
+          echo "repo_names=$repoNames" >> $env:GITHUB_OUTPUT
+
+      - name: Create repositories from template via API (curl)
+        if: steps.find_settings.outputs.found == 'true'
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.PERSONAL_TOKEN }}
+          REPO_NAMES: ${{ steps.read_repo_names.outputs.repo_names }}
+          TEMPLATE_OWNER: ${{ github.repository_owner }}
+          TEMPLATE_REPO: ${{ github.event.repository.name }}
+        run: |
+          $names = $env:REPO_NAMES -split ','
+          foreach ($name in $names) {
+            $trimmed = $name.Trim()
+            Write-Host "Creating repository from template: $trimmed"
+            $json = "{`"owner`":`"$env:TEMPLATE_OWNER`",`"name`":`"$trimmed`",`"include_all_branches`":false,`"private`":false}"
+            curl -X POST `
+              -H "Authorization: token $env:GITHUB_TOKEN" `
+              -H "Accept: application/vnd.github+json" `
+              -d $json `
+              "https://api.github.com/repos/$env:TEMPLATE_OWNER/$env:TEMPLATE_REPO/generate"
+          }
